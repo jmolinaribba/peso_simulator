@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Simulador de protección del peso</title>
+<link rel="icon" type="image/png" href="logo.png"><link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#bbf7d0"><link rel="apple-touch-icon" href="logo.png">
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="engine.js"></script>
+</head>
+<body class="bg-gradient-to-br from-green-200 via-white to-red-200 text-gray-800 p-4 md:p-8 min-h-screen">
+<div class="max-w-4xl mx-auto bg-white/95 rounded-xl shadow-xl p-6 space-y-5">
+  <div class="flex items-center gap-3"><img src="logo.png" class="h-14" onerror="this.style.display='none'">
+    <div><h1 class="text-2xl font-bold">Simulador de protección del peso</h1>
+    <p class="text-xs text-gray-500">Oficial vs. paralelo, inflación e instrumentos — comparados por poder adquisitivo real (pesos del mes 0).</p></div></div>
+
+  <div id="form" class="grid grid-cols-2 md:grid-cols-4 gap-3 text-xs"></div>
+
+  <div class="bg-amber-50 border border-amber-200 rounded-lg p-3 flex flex-wrap items-end gap-2 text-xs">
+    <label>Shock<select id="sk" class="block border rounded p-1"></select></label>
+    <label>Mes<input id="st" type="number" value="6" min="1" class="block border rounded p-1 w-16"></label>
+    <label>Tamaño<input id="ss" type="number" step="0.05" value="0.3" class="block border rounded p-1 w-20"></label>
+    <button id="bRun" class="bg-indigo-600 text-white rounded px-3 py-2 font-semibold">Simular</button>
+    <button id="bStress" class="bg-red-600 text-white rounded px-3 py-2 font-semibold">Estresar con este shock</button>
+  </div>
+
+  <div class="grid md:grid-cols-2 gap-4">
+    <div><p class="font-semibold text-sm mb-1">Series cambiarias</p><canvas id="cFx"></canvas></div>
+    <div><p class="font-semibold text-sm mb-1">Poder adquisitivo real por estrategia</p><canvas id="cReal"></canvas></div>
+  </div>
+  <div><p class="font-semibold text-sm mb-1">Monte Carlo — retorno real final (<span id="nmc"></span> trayectorias, misma semilla ⇒ mismo resultado)</p><div id="tMc" class="overflow-x-auto"></div></div>
+  <div id="stressBox" class="hidden"><p class="font-semibold text-sm mb-1">Estrés: valor real final base vs. con shock</p><div id="tSt" class="overflow-x-auto"></div></div>
+  <div><p class="font-semibold text-sm mb-1">Libro mayor y conciliación</p><div id="tRec" class="overflow-x-auto"></div>
+    <div class="flex gap-2 mt-2 text-xs"><select id="lg" class="border rounded p-1"></select><button id="bCsv" class="border rounded px-2 py-1">Descargar libro (CSV)</button></div></div>
+</div>
+<script>
+const $ = id => document.getElementById(id), pct = v => (v * 100).toFixed(1) + '%', ars = v => '$' + Math.round(v).toLocaleString('es-AR');
+const FIELDS = [['months','Meses',1],['capital','Capital ARS',10000],['contrib','Aporte mensual',10000],['o0','Oficial inicial',1],['gap0','Brecha inicial',.01],['gapT','Brecha objetivo',.01],['kGap','Reversión brecha',.01],['sGap','Vol. brecha',.01],['crawl','Crawl oficial/mes',.005],['pi','Inflación/mes',.005],['sPi','Vol. inflación',.005],['bondY','Tasa real CER/año',.01],['bondM','Venc. bono (meses)',1],['eqMu','Acciones USD/año',.01],['eqSigma','Vol. acciones',.01],['stApy','Stablecoin/año',.01],['tna','TNA plazo fijo',.01],['spread','Spread USD (bid-ask)',.005],['seed','Semilla',1],['nmc','Trayectorias MC',100]];
+const SHOCKS = { deval:['Devaluación oficial',.3], gap:['Salto de brecha',.2], inflation:['Salto de inflación (mes)',.1], bondyield:['Suba tasa real bonos',.05], default:['Quita/default bonos',.4], depeg:['Depeg stablecoin',.1], crash:['Crash acciones',.3] };
+const DEF = { ...PS.DEFAULTS, nmc: 500 }, COL = ['#6b7280','#16a34a','#2563eb','#d97706','#9333ea','#dc2626'];
+let saved = {}; try { saved = JSON.parse(localStorage.getItem('ps_params') || '{}'); } catch (e) {}
+$('form').innerHTML = FIELDS.map(([k,l,s]) => `<label>${l}<input id="f_${k}" type="number" step="${s}" value="${saved[k] ?? DEF[k]}" class="block w-full border rounded p-1"></label>`).join('');
+$('sk').innerHTML = Object.entries(SHOCKS).map(([k,[l]]) => `<option value="${k}">${l}</option>`).join('');
+$('sk').onchange = () => $('ss').value = SHOCKS[$('sk').value][1];
+const params = () => { const P = { ...PS.DEFAULTS }; FIELDS.forEach(([k]) => P[k] = parseFloat($('f_' + k).value)); P.shocks = []; try { localStorage.setItem('ps_params', JSON.stringify(P)); } catch (e) {} return P; };
+const ch = {}; function line(id, labels, sets) { ch[id]?.destroy(); ch[id] = new Chart($(id), { type: 'line', data: { labels, datasets: sets.map((s, i) => ({ ...s, borderColor: s.c || COL[i], backgroundColor: s.c || COL[i], pointRadius: 0, borderWidth: 2 })) }, options: { animation: false, plugins: { legend: { labels: { boxWidth: 10, font: { size: 10 } } } } } }); }
+const table = (head, rows) => `<table class="w-full text-xs"><thead><tr class="text-left border-b">${head.map(h => `<th class="p-1">${h}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr class="border-b">${r.map(c => `<td class="p-1">${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`;
+let cur;
+function run() {
+  const P = params(), r = cur = PS.simulate(P), L = [...Array(P.months + 1).keys()];
+  line('cFx', L, [{ label: 'Oficial', data: r.p.O, c: '#2563eb' }, { label: 'Paralelo', data: r.p.Pm, c: '#dc2626' }]);
+  line('cReal', L, Object.values(r.S).map(s => ({ label: s.name, data: s.real })));
+  $('nmc').textContent = P.nmc; const m = PS.mc(P, P.nmc);
+  $('tMc').innerHTML = table(['Estrategia','P5','Mediana','P95','Prob. de perder poder adquisitivo'], Object.values(m).map(x => [x.name, pct(x.p5), pct(x.p50), pct(x.p95), pct(x.probLoss)]));
+  $('tRec').innerHTML = table(['Estrategia','Valor real final','Retorno real','Máx. caída real','Libro ↔ total'], Object.values(r.S).map(s => [s.name, ars(s.finalReal), pct(s.ret), pct(s.mdd), s.rec.ok ? '✅ concilia' : '❌ diff ' + s.rec.diff.toExponential(2)]));
+  $('lg').innerHTML = Object.values(r.S).map(s => `<option value="${s.id}">${s.name}</option>`).join('');
+}
+$('bRun').onclick = run;
+$('bStress').onclick = () => {
+  const P = params(), x = PS.stress(P, { t: +$('st').value, k: $('sk').value, size: +$('ss').value });
+  $('stressBox').classList.remove('hidden');
+  $('tSt').innerHTML = table(['Estrategia','Base','Con shock','Δ'], Object.values(x).map(s => [s.name, ars(s.base), ars(s.shocked), `<b class="${s.delta < 0 ? 'text-red-600' : 'text-green-700'}">${pct(s.delta)}</b>`]));
+};
+$('bCsv').onclick = () => { const s = cur.S[$('lg').value], csv = 'mes,tipo,instrumento,unidades,ars,precio\n' + s.L.map(x => [x.t, x.kind, x.id, x.u, x.ars, x.px].join(',')).join('\n'); const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'ledger_' + s.id + '.csv'; a.click(); };
+$('ss').value = SHOCKS.deval[1]; run();
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+</script></body></html>
